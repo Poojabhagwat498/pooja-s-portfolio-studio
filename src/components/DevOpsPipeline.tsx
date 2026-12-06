@@ -14,8 +14,9 @@ import {
   Server,
   Cpu,
   ArrowRight,
-  ExternalLink,
+  XCircle,
   Code2,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -299,6 +300,34 @@ export function DevOpsPipeline() {
     runningStageIndex < workflow.stages.length &&
     workflow.stages[runningStageIndex]?.id === activeStage.id;
 
+  const currentLogs = liveLogs[activeStage.id] ?? activeStage.logs;
+
+  const handleClearLogs = () => {
+    setLiveLogs((prev) => ({
+      ...prev,
+      [activeStage.id]: [],
+    }));
+  };
+
+  // Stage counts for the summary view above the pipeline diagram
+  const stageSummary = workflow.stages.reduce(
+    (acc, stage, idx) => {
+      const isCurrent = idx === runProgress && running;
+      const isEvaluated = idx < runProgress;
+      const hasFailedStep = stage.steps.some((step) => !step.passed);
+
+      if (isCurrent) {
+        acc.inProgress += 1;
+      } else if (isEvaluated && hasFailedStep) {
+        acc.failed += 1;
+      } else if (isEvaluated) {
+        acc.passed += 1;
+      }
+      return acc;
+    },
+    { total: workflow.stages.length, passed: 0, failed: 0, inProgress: 0 },
+  );
+
   // Real-time live simulation: add a new dummy log line every 3 seconds while in running state
   useEffect(() => {
     if (!isCurrentStageRunning) return;
@@ -480,13 +509,75 @@ export function DevOpsPipeline() {
         </div>
       </div>
 
+      {/* Stage Summary View */}
+      <div className="pipeline-summary-bar" role="region" aria-label="Pipeline stage summary">
+        <div className="pipeline-summary-heading">
+          <Activity size={15} className="summary-heading-icon" aria-hidden="true" />
+          <span className="pipeline-summary-title mono">PIPELINE STAGE SUMMARY</span>
+          <span className="pipeline-summary-subtitle mono">
+            {stageSummary.inProgress > 0
+              ? `Running stage ${Math.min(runProgress + 1, stageSummary.total)} of ${stageSummary.total}`
+              : stageSummary.failed > 0
+                ? `${stageSummary.failed} stage${stageSummary.failed > 1 ? "s" : ""} failed`
+                : `${stageSummary.passed} of ${stageSummary.total} stages verified`}
+          </span>
+        </div>
+
+        <div className="pipeline-summary-badges">
+          <div
+            className="summary-badge badge-total"
+            aria-label={`Total stages: ${stageSummary.total}`}
+          >
+            <Layers size={13} className="summary-badge-icon" aria-hidden="true" />
+            <span className="summary-badge-label mono">TOTAL</span>
+            <span className="summary-badge-count mono">{stageSummary.total}</span>
+          </div>
+
+          <div
+            className="summary-badge badge-passed"
+            aria-label={`Passed stages: ${stageSummary.passed}`}
+          >
+            <CheckCircle2 size={13} className="summary-badge-icon" aria-hidden="true" />
+            <span className="summary-badge-label mono">PASSED</span>
+            <span className="summary-badge-count mono">{stageSummary.passed}</span>
+          </div>
+
+          <div
+            className={`summary-badge badge-failed ${stageSummary.failed > 0 ? "has-count" : ""}`}
+            aria-label={`Failed stages: ${stageSummary.failed}`}
+          >
+            <XCircle size={13} className="summary-badge-icon" aria-hidden="true" />
+            <span className="summary-badge-label mono">FAILED</span>
+            <span className="summary-badge-count mono">{stageSummary.failed}</span>
+          </div>
+
+          <div
+            className={`summary-badge badge-in-progress ${
+              stageSummary.inProgress > 0 ? "is-active" : ""
+            }`}
+            aria-label={`In-progress stages: ${stageSummary.inProgress}`}
+          >
+            <RotateCcw
+              size={13}
+              className={`summary-badge-icon ${stageSummary.inProgress > 0 ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            <span className="summary-badge-label mono">IN PROGRESS</span>
+            <span className="summary-badge-count mono">{stageSummary.inProgress}</span>
+          </div>
+        </div>
+      </div>
+
       {/* Pipeline Diagram & Stages */}
       <div className="pipeline-diagram-wrapper">
         <div className="pipeline-diagram">
           {workflow.stages.map((stage, idx) => {
-            const isCompleted = idx < runProgress;
+            const hasFailedStep = stage.steps.some((step) => !step.passed);
+            const isEvaluated = idx < runProgress;
             const isCurrent = idx === runProgress && running;
-            const isPending = idx > runProgress;
+            const isFailed = isEvaluated && hasFailedStep;
+            const isCompleted = isEvaluated && !hasFailedStep;
+            const isPending = !isEvaluated && !isCurrent;
             const isSelected = activeStage.id === stage.id;
 
             return (
@@ -497,7 +588,7 @@ export function DevOpsPipeline() {
                   tabIndex={0}
                   className={`pipeline-stage-card ${isSelected ? "is-selected" : ""} ${
                     isCurrent ? "is-running" : ""
-                  } ${isCompleted ? "is-passed" : ""}`}
+                  } ${isCompleted ? "is-passed" : ""} ${isFailed ? "is-failed" : ""}`}
                   onClick={() => handleSelectStage(stage.id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -515,6 +606,12 @@ export function DevOpsPipeline() {
                         <span className="status-pill-passed">
                           <CheckCircle2 size={13} className="text-emerald-500" />
                           <span>PASSED</span>
+                        </span>
+                      )}
+                      {isFailed && (
+                        <span className="status-pill-failed">
+                          <XCircle size={13} className="text-rose-500" />
+                          <span>FAILED</span>
                         </span>
                       )}
                       {isCurrent && (
@@ -620,6 +717,17 @@ export function DevOpsPipeline() {
           <div className="console-header-right">
             <button
               type="button"
+              className="console-clear-btn mono"
+              onClick={handleClearLogs}
+              disabled={currentLogs.length === 0 || loadingLogs}
+              title="Clear current console log display"
+              aria-label="Clear Logs"
+            >
+              <Trash2 size={11} aria-hidden="true" />
+              <span>Clear Logs</span>
+            </button>
+            <button
+              type="button"
               className="console-live-toggle-btn mono"
               onClick={toggleLiveSimulationForActiveStage}
               title={
@@ -670,8 +778,15 @@ export function DevOpsPipeline() {
               <RotateCcw size={14} className="animate-spin text-primary" />
               <span>Loading telemetry buffer for {activeStage.title}...</span>
             </div>
+          ) : currentLogs.length === 0 && !isCurrentStageRunning ? (
+            <div className="console-empty-state">
+              <span>
+                Console display cleared for {activeStage.title}. Re-run pipeline or simulate live
+                logs to stream new telemetry.
+              </span>
+            </div>
           ) : (
-            (liveLogs[activeStage.id] ?? activeStage.logs).map((line, lidx) => (
+            currentLogs.map((line, lidx) => (
               <div
                 key={`${activeStage.id}-${lidx}`}
                 className="console-log-line log-load-animation"
