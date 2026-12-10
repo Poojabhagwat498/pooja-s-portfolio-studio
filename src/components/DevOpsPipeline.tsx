@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback, type CSSProperties } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -269,6 +269,45 @@ const DEVOPS_TOOLS = [
   { name: "Prometheus", desc: "Metrics & uptime telemetry" },
 ];
 
+interface ConfettiParticle {
+  id: number;
+  left: string;
+  top: string;
+  tx: string;
+  ty: string;
+  rot: string;
+  delay: string;
+  size: number;
+  shape: "ribbon" | "circle" | "diamond";
+  color: string;
+}
+
+const CONFETTI_PALETTE = ["#10b981", "#34d399", "#06b6d4", "#38bdf8", "#f59e0b", "#a78bfa"];
+
+const CONFETTI_PARTICLES: ConfettiParticle[] = Array.from({ length: 28 }, (_, i) => {
+  const spreadRatio = (i % 7) / 6;
+  const clusterOffset = Math.floor(i / 7) * 23 + 12;
+  const leftPercent = Math.min(92, Math.max(8, clusterOffset + (spreadRatio - 0.5) * 16));
+  const angle = -Math.PI / 2 + ((i % 9) - 4) * 0.28;
+  const distance = 68 + (i % 5) * 24;
+  const tx = Math.round(Math.cos(angle) * distance);
+  const ty = Math.round(Math.sin(angle) * distance - 12);
+  const shapes: ConfettiParticle["shape"][] = ["ribbon", "circle", "diamond"];
+
+  return {
+    id: i,
+    left: `${leftPercent.toFixed(1)}%`,
+    top: `${42 + (i % 3) * 10}%`,
+    tx: `${tx}px`,
+    ty: `${ty}px`,
+    rot: `${((i * 67) % 360) - 180}deg`,
+    delay: `${(i % 7) * 55}ms`,
+    size: 6 + (i % 4) * 2,
+    shape: shapes[i % shapes.length] ?? "ribbon",
+    color: CONFETTI_PALETTE[i % CONFETTI_PALETTE.length] ?? "#10b981",
+  };
+});
+
 export function DevOpsPipeline() {
   const [activeWorkflow, setActiveWorkflow] = useState<string>("production");
   const [activeStageId, setActiveStageId] = useState<string>("lint-audit");
@@ -276,7 +315,12 @@ export function DevOpsPipeline() {
   const [runProgress, setRunProgress] = useState<number>(4); // all completed initially
   const [liveLogs, setLiveLogs] = useState<Record<string, string[]>>({});
   const [loadingLogs, setLoadingLogs] = useState<boolean>(false);
+  const [isCelebrating, setIsCelebrating] = useState<boolean>(false);
+  const [celebrationBurstId, setCelebrationBurstId] = useState<number>(0);
   const consoleOutputRef = useRef<HTMLDivElement>(null);
+  const diagramStageRef = useRef<HTMLDivElement>(null);
+  const wasAllPassedRef = useRef<boolean>(true);
+  const hasCelebratedInitialViewRef = useRef<boolean>(false);
 
   const workflow = WORKFLOWS.find((w) => w.id === activeWorkflow) ?? getFirstWorkflow();
   const activeStage =
@@ -327,6 +371,63 @@ export function DevOpsPipeline() {
     },
     { total: workflow.stages.length, passed: 0, failed: 0, inProgress: 0 },
   );
+
+  const allStagesPassed =
+    stageSummary.total > 0 &&
+    stageSummary.passed === stageSummary.total &&
+    stageSummary.failed === 0 &&
+    stageSummary.inProgress === 0;
+
+  const triggerCelebration = useCallback(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    setCelebrationBurstId((prev) => prev + 1);
+    setIsCelebrating(true);
+  }, []);
+
+  // Trigger celebratory confetti burst when a pipeline run completes with all stages passed
+  useEffect(() => {
+    if (allStagesPassed && !wasAllPassedRef.current) {
+      triggerCelebration();
+    } else if (!allStagesPassed) {
+      setIsCelebrating(false);
+    }
+    wasAllPassedRef.current = allStagesPassed;
+  }, [allStagesPassed, triggerCelebration]);
+
+  // Also celebrate once when the pipeline diagram first scrolls into view while all stages passed
+  useEffect(() => {
+    const node = diagramStageRef.current;
+    if (!node || hasCelebratedInitialViewRef.current) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry?.isIntersecting && allStagesPassed && !hasCelebratedInitialViewRef.current) {
+          hasCelebratedInitialViewRef.current = true;
+          triggerCelebration();
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.35 },
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [allStagesPassed, triggerCelebration]);
+
+  // Clear confetti DOM layer after animation finishes
+  useEffect(() => {
+    if (!isCelebrating) return;
+    const timer = setTimeout(() => {
+      setIsCelebrating(false);
+    }, 2300);
+    return () => clearTimeout(timer);
+  }, [isCelebrating, celebrationBurstId]);
 
   // Real-time live simulation: add a new dummy log line every 3 seconds while in running state
   useEffect(() => {
@@ -534,7 +635,7 @@ export function DevOpsPipeline() {
           </div>
 
           <div
-            className="summary-badge badge-passed"
+            className={`summary-badge badge-passed ${allStagesPassed ? "is-all-passed" : ""}`}
             aria-label={`Passed stages: ${stageSummary.passed}`}
           >
             <CheckCircle2 size={13} className="summary-badge-icon" aria-hidden="true" />
@@ -569,133 +670,168 @@ export function DevOpsPipeline() {
       </div>
 
       {/* Pipeline Diagram & Stages */}
-      <div className="pipeline-diagram-wrapper">
-        <div className="pipeline-diagram">
-          {workflow.stages.map((stage, idx) => {
-            const hasFailedStep = stage.steps.some((step) => !step.passed);
-            const isEvaluated = idx < runProgress;
-            const isCurrent = idx === runProgress && running;
-            const isFailed = isEvaluated && hasFailedStep;
-            const isCompleted = isEvaluated && !hasFailedStep;
-            const isPending = !isEvaluated && !isCurrent;
-            const isSelected = activeStage.id === stage.id;
+      <div
+        ref={diagramStageRef}
+        className={`pipeline-diagram-stage ${allStagesPassed ? "is-all-passed" : ""} ${
+          isCelebrating ? "is-celebrating" : ""
+        }`}
+      >
+        {isCelebrating && (
+          <div key={celebrationBurstId} className="pipeline-confetti-layer" aria-hidden="true">
+            {CONFETTI_PARTICLES.map((particle) => (
+              <span
+                key={particle.id}
+                className={`confetti-particle shape-${particle.shape}`}
+                style={
+                  {
+                    left: particle.left,
+                    top: particle.top,
+                    width: `${particle.size}px`,
+                    height:
+                      particle.shape === "ribbon"
+                        ? `${Math.round(particle.size * 1.6)}px`
+                        : `${particle.size}px`,
+                    backgroundColor: particle.color,
+                    animationDelay: particle.delay,
+                    "--tx": particle.tx,
+                    "--ty": particle.ty,
+                    "--rot": particle.rot,
+                  } as CSSProperties
+                }
+              />
+            ))}
+          </div>
+        )}
 
-            return (
-              <div key={stage.id} className="pipeline-stage-node">
-                {/* Stage Glass Card with Interactive Selection */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  className={`pipeline-stage-card ${isSelected ? "is-selected" : ""} ${
-                    isCurrent ? "is-running" : ""
-                  } ${isCompleted ? "is-passed" : ""} ${isFailed ? "is-failed" : ""}`}
-                  onClick={() => handleSelectStage(stage.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleSelectStage(stage.id);
-                    }
-                  }}
-                  aria-label={`${stage.title} stage. Click to inspect console logs.`}
-                  aria-pressed={isSelected}
-                >
-                  <div className="stage-card-head">
-                    <div className="stage-icon-badge">{renderIcon(stage.icon)}</div>
-                    <div className="stage-status-indicator">
-                      {isCompleted && (
-                        <span className="status-pill-passed">
-                          <CheckCircle2 size={13} className="text-emerald-500" />
-                          <span>PASSED</span>
-                        </span>
+        <div className="pipeline-diagram-wrapper">
+          <div className="pipeline-diagram">
+            {workflow.stages.map((stage, idx) => {
+              const hasFailedStep = stage.steps.some((step) => !step.passed);
+              const isEvaluated = idx < runProgress;
+              const isCurrent = idx === runProgress && running;
+              const isFailed = isEvaluated && hasFailedStep;
+              const isCompleted = isEvaluated && !hasFailedStep;
+              const isPending = !isEvaluated && !isCurrent;
+              const isSelected = activeStage.id === stage.id;
+
+              return (
+                <div key={stage.id} className="pipeline-stage-node">
+                  {/* Stage Glass Card with Interactive Selection */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className={`pipeline-stage-card ${isSelected ? "is-selected" : ""} ${
+                      isCurrent ? "is-running" : ""
+                    } ${isCompleted ? "is-passed" : ""} ${isFailed ? "is-failed" : ""}`}
+                    style={{ "--stage-index": idx } as CSSProperties}
+                    onClick={() => handleSelectStage(stage.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        handleSelectStage(stage.id);
+                      }
+                    }}
+                    aria-label={`${stage.title} stage. Click to inspect console logs.`}
+                    aria-pressed={isSelected}
+                  >
+                    <div className="stage-card-head">
+                      <div className="stage-icon-badge">{renderIcon(stage.icon)}</div>
+                      <div className="stage-status-indicator">
+                        {isCompleted && (
+                          <span className="status-pill-passed">
+                            <CheckCircle2 size={13} className="text-emerald-500" />
+                            <span>PASSED</span>
+                          </span>
+                        )}
+                        {isFailed && (
+                          <span className="status-pill-failed">
+                            <XCircle size={13} className="text-rose-500" />
+                            <span>FAILED</span>
+                          </span>
+                        )}
+                        {isCurrent && (
+                          <span className="status-pill-running">
+                            <RotateCcw size={13} className="animate-spin text-cyan-400" />
+                            <span>RUNNING</span>
+                          </span>
+                        )}
+                        {isPending && (
+                          <span className="status-pill-pending">
+                            <Clock size={13} className="text-muted-foreground" />
+                            <span>QUEUED</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <h3 className="stage-title">{stage.title}</h3>
+                    <div className="stage-meta mono">
+                      <span>{stage.runner}</span>
+                      <span className="bullet">·</span>
+                      <span>{stage.duration}</span>
+                    </div>
+
+                    {/* Step Checklist */}
+                    <ul className="stage-steps-list">
+                      {stage.steps.map((st, sidx) => (
+                        <li key={sidx} className="stage-step-item">
+                          <span
+                            className={`step-bullet ${
+                              isCompleted ? "passed" : isCurrent ? "running" : "pending"
+                            }`}
+                          />
+                          <span className="step-name">{st.name}</span>
+                          <span className="step-time mono">{st.duration}</span>
+                        </li>
+                      ))}
+                    </ul>
+
+                    <div className="stage-card-footer mono">
+                      {isSelected ? (
+                        <span className="footer-active-badge">VIEWING LOGS</span>
+                      ) : (
+                        <span>CLICK FOR LOGS</span>
                       )}
-                      {isFailed && (
-                        <span className="status-pill-failed">
-                          <XCircle size={13} className="text-rose-500" />
-                          <span>FAILED</span>
-                        </span>
-                      )}
-                      {isCurrent && (
-                        <span className="status-pill-running">
-                          <RotateCcw size={13} className="animate-spin text-cyan-400" />
-                          <span>RUNNING</span>
-                        </span>
-                      )}
-                      {isPending && (
-                        <span className="status-pill-pending">
-                          <Clock size={13} className="text-muted-foreground" />
-                          <span>QUEUED</span>
-                        </span>
-                      )}
+                      <ArrowRight
+                        size={12}
+                        className={`footer-arrow ${isSelected ? "arrow-active" : ""}`}
+                      />
                     </div>
                   </div>
 
-                  <h3 className="stage-title">{stage.title}</h3>
-                  <div className="stage-meta mono">
-                    <span>{stage.runner}</span>
-                    <span className="bullet">·</span>
-                    <span>{stage.duration}</span>
-                  </div>
-
-                  {/* Step Checklist */}
-                  <ul className="stage-steps-list">
-                    {stage.steps.map((st, sidx) => (
-                      <li key={sidx} className="stage-step-item">
-                        <span
-                          className={`step-bullet ${
-                            isCompleted ? "passed" : isCurrent ? "running" : "pending"
-                          }`}
+                  {/* Animated Connection Arrow / Track to next stage */}
+                  {idx < workflow.stages.length - 1 && (
+                    <div className="pipeline-connector-track" aria-hidden="true">
+                      <svg
+                        className="connector-svg"
+                        viewBox="0 0 70 24"
+                        fill="none"
+                        xmlns="http://www.w3.org/2000/svg"
+                      >
+                        <path
+                          d="M 4 12 L 66 12"
+                          className="connector-path-bg"
+                          strokeWidth="2"
+                          strokeLinecap="round"
                         />
-                        <span className="step-name">{st.name}</span>
-                        <span className="step-time mono">{st.duration}</span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  <div className="stage-card-footer mono">
-                    {isSelected ? (
-                      <span className="footer-active-badge">VIEWING LOGS</span>
-                    ) : (
-                      <span>CLICK FOR LOGS</span>
-                    )}
-                    <ArrowRight
-                      size={12}
-                      className={`footer-arrow ${isSelected ? "arrow-active" : ""}`}
-                    />
-                  </div>
+                        <path
+                          d="M 4 12 L 66 12"
+                          className={`connector-path-flow ${
+                            idx < runProgress ? "flow-active" : "flow-idle"
+                          }`}
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <div
+                        className={`connector-pulse-dot ${idx < runProgress ? "is-pulsing" : ""}`}
+                      />
+                    </div>
+                  )}
                 </div>
-
-                {/* Animated Connection Arrow / Track to next stage */}
-                {idx < workflow.stages.length - 1 && (
-                  <div className="pipeline-connector-track" aria-hidden="true">
-                    <svg
-                      className="connector-svg"
-                      viewBox="0 0 70 24"
-                      fill="none"
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path
-                        d="M 4 12 L 66 12"
-                        className="connector-path-bg"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                      <path
-                        d="M 4 12 L 66 12"
-                        className={`connector-path-flow ${
-                          idx < runProgress ? "flow-active" : "flow-idle"
-                        }`}
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                    <div
-                      className={`connector-pulse-dot ${idx < runProgress ? "is-pulsing" : ""}`}
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </div>
 
